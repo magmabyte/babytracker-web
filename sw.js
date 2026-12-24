@@ -1,8 +1,9 @@
 // Offline-Betrieb: Netz zuerst, damit Updates sofort ankommen; ohne Netz aus dem Cache.
-const CACHE = 'babytracker-1';
+const CACHE = 'babytracker-2';
 const FILES = [
-  './', 'css/app.css', 'fonts/nunito.woff2', 'icons/icon.svg', 'icons/icon-192.png', 'manifest.webmanifest',
-  'js/app.js', 'js/icons.js', 'js/model.js', 'js/scene.js', 'js/store.js',
+  './', 'css/app.css', 'css/room.css', 'fonts/nunito.woff2', 'icons/icon.svg', 'icons/icon-192.png', 'manifest.webmanifest',
+  'js/app.js', 'js/extras.js', 'js/feeding.js', 'js/format.js', 'js/health.js', 'js/icons.js', 'js/milestones.js', 'js/model.js',
+  'js/room.js', 'js/scene.js', 'js/store.js', 'js/view-album.js', 'js/view-feeding.js', 'js/view-health.js', 'js/wishes.js',
 ];
 
 self.addEventListener('install', (e) => {

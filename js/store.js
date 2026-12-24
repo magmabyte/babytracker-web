@@ -2,7 +2,7 @@
 //  - App: der Speicher des Betriebssystems (Capacitor Preferences), den kein Browser aufräumt
 //  - lokal (localStorage): Standard im Browser
 //  - geteilt: Datenbank von claude.ai, wenn die App dort als Artifact läuft (alle Geräte live)
-import { normalizeEvents, normalizeSettings } from './model.js';
+import { EXTRAS, normalizeEvents, normalizeSettings } from './model.js';
 
 const KEY = 'babytracker.v1';
 const LIMIT = 1000; // Einträge, die geladen werden (rund 7 Wochen)
@@ -133,9 +133,12 @@ function localBackend(state, changed) {
 }
 
 function sharedBackend(db, state, changed, slowTimer) {
+  // Zusatz-Einträge liegen getrennt, damit Meilensteine nicht aus dem LIMIT der vielen Windeln fallen.
   const events = db.collection('events');
+  const extras = db.collection('extras');
+  const homeOf = (event) => (EXTRAS.includes(event?.type) ? extras : events);
   const config = db.doc('config/main');
-  const got = { events: false, settings: false };
+  const got = { events: false, extras: false, settings: false };
   const queues = new Map(); // pro Dokument immer nur ein Schreibvorgang gleichzeitig
 
   const failed = (e) => {
@@ -147,7 +150,7 @@ function sharedBackend(db, state, changed, slowTimer) {
   };
   const arrived = (kind, snap) => {
     if (!snap.metadata.fromCache) got[kind] = true;
-    if (got.events && got.settings) {
+    if (got.events && got.extras && got.settings) {
       clearTimeout(slowTimer);
       return { status: 'ready', message: '' };
     }
@@ -179,6 +182,7 @@ function sharedBackend(db, state, changed, slowTimer) {
 
   // Eigene Änderungen gelten sofort, bis die Datenbank sie bestätigt (null = gelöscht).
   let confirmed = [];
+  const parts = { events: [], extras: [] };
   const pending = new Map();
   const merged = () => normalizeEvents([
     ...confirmed.filter((e) => !pending.has(e.id)),
@@ -186,25 +190,31 @@ function sharedBackend(db, state, changed, slowTimer) {
   ]);
   const writeEvent = (id, event) => {
     const mark = { event };
+    const ref = homeOf(event ?? state.events.find((e) => e.id === id)).doc(id);
     pending.set(id, mark);
     changed({ events: merged() });
     const { id: _, ...body } = event ?? {};
-    const ref = events.doc(id);
     return run(id, () => (event ? ref.set(JSON.parse(JSON.stringify(body))) : ref.delete())).then((ok) => {
       if (pending.get(id) !== mark) return ok; // inzwischen erneut geändert
       pending.delete(id);
-      const rest = confirmed.filter((e) => e.id !== id);
-      if (ok) confirmed = event ? [...rest, event] : rest;
+      if (ok) {
+        for (const k of Object.keys(parts)) parts[k] = parts[k].filter((e) => e.id !== id);
+        if (event) parts[homeOf(event) === extras ? 'extras' : 'events'].push(event);
+        confirmed = [...parts.events, ...parts.extras];
+      }
       changed({ events: merged() });
       return ok;
     });
   };
 
   changed({ kind: 'shared' });
-  events.orderBy('t', 'desc').limit(LIMIT).onSnapshot((snap) => {
-    confirmed = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
-    changed({ events: merged(), ...arrived('events', snap) });
-  }, failed);
+  for (const [kind, from] of Object.entries({ events, extras })) {
+    from.orderBy('t', 'desc').limit(LIMIT).onSnapshot((snap) => {
+      parts[kind] = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      confirmed = [...parts.events, ...parts.extras];
+      changed({ events: merged(), ...arrived(kind, snap) });
+    }, failed);
+  }
   let saveTimer = null; // läuft, solange noch ungespeicherte Einstellungen warten
   config.onSnapshot((snap) => {
     const fresh = snap.exists && !saveTimer ? { settings: normalizeSettings(snap.data()) } : {};

@@ -2,7 +2,8 @@
 // Es läuft kein Zähler mit; jeder Wert wird aus dem Protokoll berechnet und stimmt
 // deshalb auch, wenn die App stundenlang geschlossen war.
 //
-// Eintrag:  { id, type, t, end?, v? }   t/end in ms, end nur bei "sleep" (null = schläft noch)
+// Eintrag:  { id, type, t, end?, v?, n?, d? }   t/end in ms, end nur bei "sleep" (null = schläft noch)
+//           n = Zahl (Temperatur), d = weitere Angaben, beides nur bei den Zusatz-Arten
 
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
@@ -12,6 +13,9 @@ export const DAY = 24 * HOUR;
 export const DUE = 30;
 
 export const NEEDS = ['food', 'diaper', 'sleep', 'play', 'bath'];
+
+/** Einträge ohne Leiste: Gesundheit, probierte Lebensmittel, Meilensteine, erfüllte Wünsche. */
+export const EXTRAS = ['temp', 'med', 'symptom', 'growth', 'taste', 'milestone', 'wish'];
 
 /** Wie schnell ein Bedürfnis im Schlaf sinkt (1 = wie im Wachzustand, 0 = pausiert). */
 export const ASLEEP_RATE = { food: 0.5, diaper: 0.5, play: 0, bath: 1 };
@@ -24,7 +28,13 @@ const LEARN_DAYS = 21;
 
 export const DEFAULTS = {
   name: '',
+  birth: '', // 'JJJJ-MM-TT'
+  eczema: '', // Neurodermitis: '' = nicht beantwortet | 'none' | 'mild' | 'severe'
   createdAt: 0,
+  bubbles: true, // Sprüche in der Sprechblase
+  sound: true,
+  feeding: { started: '', ready: [], step: 0 },
+  meds: [],
   needs: {
     food: { every: 180, learn: true },
     diaper: { every: 120, learn: true },
@@ -37,6 +47,9 @@ export const DEFAULTS = {
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const num = (x, fallback, lo, hi) =>
   typeof x === 'number' && Number.isFinite(x) ? clamp(Math.round(x), lo, hi) : fallback;
+
+const text = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '');
+const isDate = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && Number.isFinite(new Date(`${x}T00:00`).getTime());
 
 /** Macht aus beliebigen gespeicherten Daten gültige Einstellungen. */
 export function normalizeSettings(raw) {
@@ -53,7 +66,24 @@ export function normalizeSettings(raw) {
   const s = r.sleep ?? {};
   return {
     name: typeof r.name === 'string' ? r.name.slice(0, 40) : '',
+    birth: isDate(r.birth) ? r.birth : '',
+    eczema: ['none', 'mild', 'severe'].includes(r.eczema) ? r.eczema : '',
     createdAt: num(r.createdAt, 0, 0, 1e14),
+    bubbles: r.bubbles !== false,
+    sound: r.sound !== false,
+    feeding: {
+      started: isDate(r.feeding?.started) ? r.feeding.started : '',
+      ready: (Array.isArray(r.feeding?.ready) ? r.feeding.ready : []).filter((x) => typeof x === 'string').slice(0, 10),
+      step: num(r.feeding?.step, 0, 0, 9),
+    },
+    meds: (Array.isArray(r.meds) ? r.meds : []).filter((m) => typeof m?.id === 'string' && typeof m.name === 'string').slice(0, 30).map((m) => ({
+      id: m.id.slice(0, 40),
+      name: m.name.slice(0, 60),
+      agent: text(m.agent, 60),
+      dose: text(m.dose, 60),
+      gap: num(m.gap, 0, 0, 7 * 1440), // Mindestabstand in Minuten, 0 = nicht angegeben
+      max: num(m.max, 0, 0, 24), // Gaben in 24 Stunden, 0 = nicht angegeben
+    })),
     needs,
     sleep: {
       bed: num(s.bed, d.sleep.bed, 0, 1439),
@@ -72,11 +102,18 @@ export function normalizeSettings(raw) {
 /** Verwirft kaputte Einträge und sortiert nach Zeit. */
 export function normalizeEvents(list) {
   return (Array.isArray(list) ? list : [])
-    .filter((e) => e && typeof e.id === 'string' && NEEDS.includes(e.type) && Number.isFinite(e.t))
+    .filter((e) => e && typeof e.id === 'string' && (NEEDS.includes(e.type) || EXTRAS.includes(e.type)) && Number.isFinite(e.t))
     .map((e) => {
       const o = { id: e.id, type: e.type, t: e.t };
       if (typeof e.v === 'string') o.v = e.v;
       if (e.type === 'sleep') o.end = Number.isFinite(e.end) ? Math.max(e.end, e.t) : null;
+      if (EXTRAS.includes(e.type)) {
+        if (Number.isFinite(e.n)) o.n = e.n;
+        const d = Object.entries(e.d && typeof e.d === 'object' ? e.d : {})
+          .filter(([, v]) => (typeof v === 'string' && v) || Number.isFinite(v))
+          .map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 300) : v]);
+        if (d.length) o.d = Object.fromEntries(d);
+      }
       return o;
     })
     .sort((a, b) => a.t - b.t);
@@ -92,6 +129,24 @@ export function minuteOfDay(ts) {
 export function startOfDay(ts, offset = 0) {
   const d = new Date(ts);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset).getTime();
+}
+
+/** Alter in vollendeten Tagen, Wochen und Monaten; null ohne (gültiges) Geburtsdatum. */
+export function ageOf(birth, now) {
+  if (!isDate(birth)) return null;
+  const [y, m, d] = birth.split('-').map(Number);
+  const n = new Date(now);
+  const days = Math.round((startOfDay(now) - new Date(y, m - 1, d).getTime()) / DAY);
+  if (days < 0) return null;
+  // Am 31. geboren: In kürzeren Monaten zählt deren letzter Tag.
+  const lastDay = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+  const months = (n.getFullYear() - y) * 12 + n.getMonth() - (m - 1) - (n.getDate() < Math.min(d, lastDay) ? 1 : 0);
+  return { days, weeks: Math.floor(days / 7), months, monthDay: days > 0 && n.getDate() === Math.min(d, lastDay) };
+}
+/** Zeitpunkt (lokale Mitternacht) `days` Tage nach der Geburt. */
+export function birthPlus(birth, days) {
+  const [y, m, d] = birth.split('-').map(Number);
+  return new Date(y, m - 1, d + days).getTime();
 }
 
 function atMinute(ts, dayOffset, minute) {

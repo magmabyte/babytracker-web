@@ -1,0 +1,27 @@
+/* Tageszeit und Licht im Kinderzimmer. Wird nach app.css geladen. */
+body[data-sky=dawn]{--sky1:#9cc6f0;--sky2:#ffdcb5;--far:#a9d3a6;--near:#80bd76;--pane:#ffdcc0;--stage-ink:#0b2c57}
+body[data-sky=dusk]{--sky1:#343a80;--sky2:#ee9470;--far:#5a6d86;--near:#3d5a68;--pane:#f3a47e;--stage-ink:#fff}
+body[data-sky=night]{--sky1:#0a1440;--sky2:#2c4590;--far:#1c3f6b;--near:#143255;--pane:#1b2a69;--stage-ink:#fff}
+
+/* Wach im Dunkeln: Lampe an, nur leicht gedimmt. Schlaf: Licht aus. */
+[data-sky=dusk] .dim{opacity:.14}
+.night .dim{opacity:.3}
+.asleep .dim{opacity:.55}
+.night.asleep .dim{opacity:.68}
+.lamp-on,.nap-only{display:none}
+.night:not(.asleep) .lamp-on,[data-sky=dusk]:not(.asleep) .lamp-on{display:inline}
+.night:not(.asleep) .glow{display:none}
+.asleep:not(.night) .nap-only{display:inline}
+.lamp-on,.lit,.zzz,.deco{pointer-events:none}
+
+/* Bei kleiner Darstellung fallen Feinheiten weg. */
+.tiny .fine{display:none}
+
+@media(prefers-reduced-motion:no-preference){
+  .soap circle{animation:soap 4.5s ease-in-out infinite}
+  .soap circle:nth-child(2n){animation-delay:-1.6s}.soap circle:nth-child(3n){animation-delay:-3s}
+  .lit>*{animation:twinkle 2.6s ease-in-out infinite}
+  .lit>:nth-child(2n){animation-delay:-1.3s}
+}
+@keyframes soap{0%,100%{transform:translate(0,4px)}50%{transform:translate(3px,-9px)}}
+@keyframes twinkle{50%{opacity:.45}}

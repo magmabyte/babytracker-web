@@ -1,12 +1,19 @@
 import {
-  DAY, DEFAULTS, DUE, MIN, NEEDS, buildPlan, getState, isNight, needColor, normalizeEvents, normalizeSettings, startOfDay,
+  DAY, DEFAULTS, DUE, MIN, NEEDS, ageOf, buildPlan, getState, isNight, needColor, normalizeEvents, normalizeSettings, startOfDay,
 } from './model.js';
+import { NB, clock, dayName, dur, esc, hhmm, inDur, localInput, round5, toMin } from './format.js';
+import { EXTRA, extraIcon, openExtra } from './extras.js';
+import { mostUrgent, speak } from './wishes.js';
+import { reached } from './milestones.js';
+import { roomWorld, skyOf } from './room.js';
+import { feedingView } from './view-feeding.js';
+import { healthView } from './view-health.js';
+import { albumView } from './view-album.js';
 import { ICONS } from './icons.js';
 import { createScene } from './scene.js';
 import { createStore, newId } from './store.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const TYPES = {
   food: { name: 'Essen', act: 'Gefüttert', due: 'Hunger', todo: 'Füttern', color: '#ffb84d', variants: { breast: 'Stillen', bottle: 'Flasche', solid: 'Brei' } },
@@ -20,34 +27,8 @@ const STORED = {
   browser: 'Gespeichert nur in diesem Browser auf diesem Gerät. Sichere sie ab und zu.',
   shared: 'Gespeichert in deinem Claude-Konto. Alle Geräte, die diese Seite öffnen, sehen denselben Stand.',
 };
-const VIEWS = { home: ['Zustand', 'home'], log: ['Verlauf', 'log'], settings: ['Einstellungen', 'settings'] };
-
-// ---------- Formatierung ----------
-
-const pad = (n) => String(n).padStart(2, '0');
-const clock = (ts) => `${pad(new Date(ts).getHours())}:${pad(new Date(ts).getMinutes())}`;
-const hhmm = (m) => `${pad(Math.floor(((Math.round(m) + 1440) % 1440) / 60))}:${pad((Math.round(m) + 1440) % 60)}`;
-const toMin = (s) => (/^\d\d:\d\d/.test(s) ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5)) : null);
-const round5 = (m) => (m > 90 ? Math.round(m / 5) * 5 : Math.round(m));
-const NB = '\u00a0'; // geschütztes Leerzeichen, damit "7 Min" nie umbricht
-function dur(min) {
-  const m = Math.max(0, Math.round(min));
-  if (m < 60) return `${m}${NB}Min`;
-  if (m < 36 * 60) return `${Math.floor(m / 60)}${NB}Std${m % 60 ? NB + (m % 60) : ''}`;
-  const d = Math.round(m / 144) / 10;
-  return `${String(d).replace('.', ',')}${NB}Tage`;
-}
-const inDur = (min) => (min < 36 * 60 ? dur(round5(min)) : `${Math.round(min / 1440)}${NB}Tagen`);
-const localInput = (ts) => {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${clock(ts)}`;
-};
-function dayName(ts, now, short = false) {
-  const diff = Math.round((startOfDay(now) - startOfDay(ts)) / DAY);
-  if (diff === 0) return 'Heute';
-  if (diff === 1 && !short) return 'Gestern';
-  return new Date(ts).toLocaleDateString('de-DE', short ? { weekday: 'short', day: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long' });
-}
+const NAV = { home: ['Zustand', 'home'], log: ['Verlauf', 'log'], feeding: ['Beikost', 'spoon'], health: ['Gesundheit', 'health'], album: ['Album', 'album'] };
+const VIEWS = [...Object.keys(NAV), 'settings'];
 
 // ---------- Zustand der Oberfläche ----------
 
@@ -74,7 +55,7 @@ const openSleep = () => data.events.findLast((e) => e.type === 'sleep' && e.end 
 
 // ---------- Aufbau ----------
 
-$('#nav').innerHTML = Object.entries(VIEWS).map(([k, [name, icon]]) => `<button type="button" data-view="${k}">${ICONS[icon]}<span>${name}</span></button>`).join('');
+$('#nav').innerHTML = Object.entries(NAV).map(([k, [name, icon]]) => `<button type="button" data-view="${k}">${ICONS[icon]}<span>${name}</span></button>`).join('');
 $('#needs').innerHTML = NEEDS.map((k) => `
   <div class="need" data-need="${k}">
     <button type="button" class="info" data-detail="${k}">
@@ -100,9 +81,9 @@ function headline(st) {
   if (st.asleep) {
     return st.asleep.until > Date.now() ? `Wacht gegen ${clock(Math.round(st.asleep.until / (5 * MIN)) * 5 * MIN)} auf` : 'Wacht bald auf';
   }
-  const list = NEEDS.map((k) => ({ k, ...st.needs[k] })).sort((a, b) => a.value - b.value);
-  if (list[0].value <= DUE) return `Jetzt: ${TYPES[list.find((n) => n.k !== 'bath' && n.value <= DUE)?.k ?? 'bath'].todo}`;
-  const next = list.sort((a, b) => a.dueIn - b.dueIn)[0];
+  const urgent = mostUrgent(st.needs);
+  if (urgent) return `Jetzt: ${TYPES[urgent].todo}`;
+  const next = NEEDS.map((k) => ({ k, ...st.needs[k] })).sort((a, b) => a.dueIn - b.dueIn)[0];
   return `${TYPES[next.k].todo} in ${inDur(next.dueIn)}`;
 }
 
@@ -115,13 +96,15 @@ function render() {
   const ready = canUse();
 
   document.body.dataset.view = view;
-  document.body.classList.toggle('night', isNight(now, p.sleep));
+  const sky = skyOf(now);
+  document.body.dataset.sky = sky;
+  document.body.classList.toggle('night', sky === 'night');
   document.body.classList.toggle('asleep', !!st.asleep);
   document.documentElement.style.setProperty('--mood', needColor(st.mood.value));
   const name = settings().name || 'Unser Baby';
   $('#name').textContent = name;
   $('#mood').textContent = ready ? (st.asleep ? 'Schläft' : st.mood.label) : data.status === 'loading' ? 'Lädt …' : '';
-  $('#next').textContent = ready ? headline(st) : '';
+  renderSpeech(st, now, p, ready);
 
   for (const k of NEEDS) {
     const n = st.needs[k];
@@ -136,8 +119,8 @@ function render() {
     btn.disabled = !ready;
     if (k === 'sleep') btn.textContent = st.asleep ? 'Aufgewacht' : TYPES.sleep.act;
   }
-  scene.update(st, now, needColor, DUE);
-  tintStatusBar(view === 'home' && !document.body.classList.contains('night'));
+  scene.update(st, now, needColor, DUE, roomWorld({ events: data.events, birth: settings().birth, now, sick: views.health.state(now).sick, trophies: reached(data.events).size }));
+  tintStatusBar(view === 'home' && (sky === 'day' || sky === 'dawn'));
 
   $('#notice').hidden = !data.message;
   $('#notice').textContent = data.message;
@@ -145,13 +128,37 @@ function render() {
     if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
-  for (const v of Object.keys(VIEWS)) $('#' + v).hidden = v !== view;
+  for (const v of VIEWS) $('#' + v).hidden = v !== view;
   renderKeepingFocus($('#today'), todayHtml(now));
   if (view === 'log') renderKeepingFocus($('#log'), logHtml(now));
   if (view === 'settings') renderKeepingFocus($('#settings'), settingsHtml(p));
+  if (views[view]) renderKeepingFocus($('#' + view), views[view].html(now));
   renderToast();
   if (data.status === 'ready' && !data.settings && !$('#sheet').open) openWelcome();
 }
+
+/** Sprechblase: oben, was das Baby "sagt", darunter die sachliche Angabe. */
+let speech = {};
+function renderSpeech(st, now, p, ready) {
+  const fact = ready ? headline(st) : '';
+  const s = settings();
+  const show = ready && s.bubbles;
+  speech = show
+    ? speak({ state: st, events: data.events, age: ageOf(s.birth, now), now, night: isNight(now, p.sleep), sick: views.health.state(now).sick, wish: views.album.wish(now) })
+    : { need: mostUrgent(st.needs) };
+  $('#next').hidden = !ready;
+  $('#next').classList.toggle('plain', !show);
+  const line = show ? speech.text : fact;
+  if ($('#next b').textContent !== line) $('#next b').textContent = line;
+  $('#next small').textContent = show ? (speech.wish ? 'Wunsch des Tages' : fact) : '';
+}
+$('#next').addEventListener('click', () => {
+  if (!canUse()) return;
+  if (!data.settings) return openWelcome();
+  if (speech.wish) views.album.openWish();
+  else if (speech.health) setView('health');
+  else openDetail(speech.need ?? NEEDS.map((k) => ({ k, v: getState(data.events, settings(), Date.now()).needs[k].dueIn })).sort((a, b) => a.v - b.v)[0].k);
+});
 
 // Während ein Finger oder die Maus gedrückt ist, darf die Taste darunter nicht ausgetauscht werden.
 let pressing = false;
@@ -193,6 +200,7 @@ function act(type) {
       return showToast({ text: 'Schlaf wieder gelöscht', undo: () => store.put(sleeping) });
     }
     const saving = store.put({ ...sleeping, end: now });
+    celebrateAfter(saving);
     return showToast({ id: sleeping.id, field: 'end', base: now, text: 'Aufgewacht', saving, undo: () => store.put(sleeping) });
   }
 
@@ -202,6 +210,7 @@ function act(type) {
   }
   const ev = { id: newId(), type, t: now };
   const saving = store.put(ev);
+  celebrateAfter(saving);
   // Wer spielt oder badet, schläft nicht mehr.
   const woke = sleeping && (type === 'play' || type === 'bath');
   if (woke) store.put({ ...sleeping, end: now });
@@ -212,6 +221,10 @@ function act(type) {
       if (woke) store.put(sleeping);
     },
   });
+}
+
+async function celebrateAfter(saving) {
+  if (await saving) views.album.celebrateNew();
 }
 
 const TOAST_MS = 7000;
@@ -253,7 +266,7 @@ function renderToast() {
   if (!toast) return;
   if (!box.firstChild) box.innerHTML = `<div class="body"></div><i class="timer" style="animation-duration:${TOAST_MS}ms"></i>`;
   const ev = toast.id && byId(toast.id);
-  const variants = ev && TYPES[ev.type].variants;
+  const variants = ev && TYPES[ev.type]?.variants;
   const chip = (id, attr, on, label) => `<button type="button" class="chip" id="t-${id}" ${attr} aria-pressed="${on}">${label}</button>`;
   const html = `<div class="top ${toast.status}"><span class="tick">${toast.status === 'failed' ? ICONS.close : ICONS.check}</span>
       <span><b>${esc(toast.text)}${ev ? ` um ${clock(ev[toast.field] ?? ev.t)}` : ''}</b><small>${SAVE_STATUS[toast.status]}</small></span></div>`
@@ -284,7 +297,7 @@ $('#toast').addEventListener('click', (e) => {
   if (!ev) return;
   if (b.dataset.edit) {
     hideToast();
-    return openEdit(ev);
+    return openEntry(ev);
   }
   const save = (next) => {
     trackSaving(store.put(next));
@@ -322,6 +335,8 @@ sheet.addEventListener('click', (e) => {
   if ((e.target === sheet && !locked) || e.target.closest('[data-close]')) closeSheet();
 });
 
+/** Öffnet das passende Formular für jede Art von Eintrag. */
+const openEntry = (ev) => (TYPES[ev.type] ? openEdit(ev) : openExtra(ctx, ev));
 function openEdit(ev) {
   const isNew = !byId(ev.id);
   const type = TYPES[ev.type];
@@ -380,6 +395,11 @@ function openEdit(ev) {
 
 const variantName = (ev) => TYPES[ev.type].variants?.[ev.v];
 function itemHtml(ev) {
+  const x = EXTRA[ev.type];
+  if (x) {
+    const sub = x.sub(ev);
+    return `<button type="button" class="item" data-edit="${esc(ev.id)}" style="--k:${x.color}"><span class="ico">${extraIcon(ev)}</span><span>${esc(x.title(ev))}${sub ? ` <small>${esc(sub)}</small>` : ''}</span><time>${clock(ev.t)}</time></button>`;
+  }
   const t = TYPES[ev.type];
   const sub = ev.type === 'sleep' ? (ev.end ? dur((ev.end - ev.t) / MIN) : 'schläft noch') : variantName(ev);
   return `<button type="button" class="item" data-edit="${esc(ev.id)}" style="--k:${t.color}"><span class="ico">${ICONS[ev.type]}</span><span>${t.name}${sub ? ` <small>${esc(sub)}</small>` : ''}</span><time>${clock(ev.t)}${ev.end ? `–${clock(ev.end)}` : ''}</time></button>`;
@@ -410,13 +430,18 @@ function openDetail(k) {
       day = d;
       return head + itemHtml(e);
     }).join('') || '<p class="soft">Noch nichts eingetragen.</p>'}</div>
-    <button type="button" class="btn" data-add="${k}">Nachtragen</button></div>`);
+    <div class="fields"><button type="button" class="btn ghost" data-add="${k}">Nachtragen</button><button type="button" class="btn go" data-now="${k}">${k === 'sleep' && openSleep() ? 'Aufgewacht' : TYPES[k].act}</button></div></div>`);
 }
 sheet.addEventListener('click', (e) => {
   const add = e.target.closest('[data-add]');
   if (add) openEdit(blank(add.dataset.add));
   const edit = e.target.closest('[data-edit]');
-  if (edit && byId(edit.dataset.edit)) openEdit(byId(edit.dataset.edit));
+  if (edit && byId(edit.dataset.edit)) openEntry(byId(edit.dataset.edit));
+  const direct = e.target.closest('[data-now]');
+  if (direct) {
+    closeSheet();
+    act(direct.dataset.now);
+  }
 });
 const blank = (type) => (type === 'sleep'
   ? { id: newId(), type, t: Date.now() - 60 * MIN, end: Date.now() }
@@ -433,7 +458,7 @@ function todayHtml(now) {
 }
 $('#today').addEventListener('click', (e) => {
   const b = e.target.closest('[data-edit]');
-  if (b) openEdit(byId(b.dataset.edit));
+  if (b) openEntry(byId(b.dataset.edit));
 });
 
 function logHtml(now) {
@@ -442,7 +467,7 @@ function logHtml(now) {
   const pct = (ts, from) => (((ts - from) / (startOfDay(from, 1) - from)) * 100).toFixed(2);
   const rows = days.map((from) => {
     const to = startOfDay(from, 1);
-    const marks = data.events.filter((e) => !hidden.has(e.type)).map((e) => {
+    const marks = data.events.filter((e) => TYPES[e.type] && !hidden.has(e.type)).map((e) => {
       if (e.type === 'sleep') {
         const a = Math.max(e.t, from), b = Math.min(e.end ?? now, to);
         return b > a ? `<i class="sleep" style="left:${pct(a, from)}%;width:${(pct(b, from) - pct(a, from)).toFixed(2)}%"></i>` : '';
@@ -452,7 +477,7 @@ function logHtml(now) {
     return `<div class="day"><span>${dayName(from, now, true)}</span><div class="lane">${marks.join('')}</div></div>`;
   }).join('');
 
-  const list = data.events.filter((e) => !hidden.has(e.type)).reverse();
+  const list = data.events.filter((e) => !hidden.has(TYPES[e.type] ? e.type : 'extra')).reverse();
   const groups = Map.groupBy ? Map.groupBy(list, (e) => startOfDay(e.t)) : list.reduce((m, e) => m.set(startOfDay(e.t), [...(m.get(startOfDay(e.t)) ?? []), e]), new Map());
   const all = [...groups];
   const body = all.slice(0, shownDays).map(([d, evs]) => {
@@ -461,7 +486,7 @@ function logHtml(now) {
   }).join('');
 
   return `<div class="row"><h2>Verlauf</h2></div>
-    <div class="chips filter">${NEEDS.map((k) => `<button type="button" id="f-${k}" class="chip" style="--k:${k === 'sleep' ? '#5d7ff0' : TYPES[k].color}" data-filter="${k}" aria-pressed="${!hidden.has(k)}">${TYPES[k].name}</button>`).join('')}</div>
+    <div class="chips filter">${NEEDS.map((k) => `<button type="button" id="f-${k}" class="chip" style="--k:${k === 'sleep' ? '#5d7ff0' : TYPES[k].color}" data-filter="${k}" aria-pressed="${!hidden.has(k)}">${TYPES[k].name}</button>`).join('')}<button type="button" id="f-extra" class="chip" style="--k:#ffd23f" data-filter="extra" aria-pressed="${!hidden.has('extra')}">Weiteres</button></div>
     <div class="strip" role="img" aria-label="Die letzten sieben Tage auf einer Zeitachse von 0 bis 24 Uhr">${rows}</div>
     <div class="axis" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24 Uhr</span></div>
     ${body || '<p class="empty">Hier erscheint jeder Eintrag. Tippe unter „Zustand“ auf eine der Tasten, um den ersten zu machen.</p>'}
@@ -475,7 +500,7 @@ $('#log').addEventListener('click', (e) => {
   if (b.dataset.filter) {
     if (!hidden.delete(b.dataset.filter)) hidden.add(b.dataset.filter);
     render();
-  } else if (b.dataset.edit) openEdit(byId(b.dataset.edit));
+  } else if (b.dataset.edit) openEntry(byId(b.dataset.edit));
   else if (b.dataset.add) openEdit(blank(b.dataset.add));
   else if ('more' in b.dataset) {
     shownDays += 14;
@@ -535,7 +560,15 @@ function settingsHtml(p) {
   const need = (k) => `<section class="card"><div class="row"><h3>${TYPES[k].name} alle</h3>${stepper(k, s.needs[k].every)}</div>
     ${toggle(`learn-${k}`, s.needs[k].learn, 'Rhythmus mitlernen')}${learnedHtml(p.needs[k])}</section>`;
   return `<h2>Einstellungen</h2>
-    <section class="card"><label>Name<input id="s-name" maxlength="40" autocomplete="off" value="${esc(s.name)}"></label></section>
+    <section class="card"><label>Name<input id="s-name" maxlength="40" autocomplete="off" value="${esc(s.name)}"></label>
+      <label>Geburtsdatum<input type="date" id="s-birth" max="${localInput(Date.now()).slice(0, 10)}" value="${s.birth}"></label>
+      <p class="soft">Danach richten sich Zimmer, Wünsche, Beikost und Fieberhinweise.</p></section>
+    <section class="card"><h3>Neurodermitis</h3><div class="chips filter" style="margin:0">${[['none', 'Nein'], ['mild', 'Leicht'], ['severe', 'Mittel oder schwer']].map(([k, l]) => `<button type="button" class="chip plain" id="s-e-${k}" data-eczema="${k}" aria-pressed="${s.eczema === k}">${l}</button>`).join('')}</div>
+      <p class="soft">Wichtig für den Umgang mit Erdnuss in der Beikost.</p></section>
+    <section class="card"><h3>Stimmung</h3>
+      <label class="switch"><input type="checkbox" id="s-bubbles" data-flag="bubbles" ${s.bubbles ? 'checked' : ''}>Sprüche in der Sprechblase</label>
+      <label class="switch"><input type="checkbox" id="s-sound" data-flag="sound" ${s.sound ? 'checked' : ''}>Fanfare bei Meilensteinen</label>
+      <p class="soft">Nachts und wenn euer Baby schläft, bleibt es immer still.</p></section>
     <section class="card"><h3>Schlafen</h3>${sleepFields(s.sleep)}
       ${s.sleep.naps.length ? '' : `<div class="row"><span>Wach am Stück etwa</span>${stepper('window', s.sleep.window)}</div>`}
       ${toggle('learn-sleep', s.sleep.learn, 'Rhythmus mitlernen')}
@@ -563,6 +596,7 @@ $('#settings').addEventListener('click', (e) => {
       box[key] = Math.max(min, Math.min(k === 'bath' ? 14 * 1440 : 720, box[key] + step * dir));
     });
   } else if ('backup' in b.dataset) openBackup();
+  else if (b.dataset.eczema) edit((s) => { s.eczema = s.eczema === b.dataset.eczema ? '' : b.dataset.eczema; });
   else edit((s) => applySleepField(s.sleep, b));
 });
 $('#settings').addEventListener('change', (e) => {
@@ -570,6 +604,9 @@ $('#settings').addEventListener('change', (e) => {
   // Erst wenn der Fokus im nächsten Feld angekommen ist, sonst ginge er beim Neuzeichnen verloren.
   setTimeout(() => edit((s) => {
     if (el.id === 's-name') s.name = el.value.trim();
+    else if (el.id === 's-birth') {
+      if (!el.value || ageOf(el.value, Date.now())) s.birth = el.value;
+    } else if (el.dataset.flag) s[el.dataset.flag] = el.checked;
     else if (el.dataset.learn === 'sleep') s.sleep.learn = el.checked;
     else if (el.dataset.learn) s.needs[el.dataset.learn].learn = el.checked;
     else applySleepField(s.sleep, el);
@@ -616,8 +653,10 @@ function openBackup() {
 function openWelcome() {
   const draft = normalizeSettings(DEFAULTS);
   let name = '';
+  let birth = '';
   const draw = () => openSheet('Willkommen im Kinderzimmer', `<form class="stack">
       <label>Wie heißt euer Baby?<input id="w-name" maxlength="40" autocomplete="off" value="${esc(name)}"></label>
+      <label>Wann geboren?<input id="w-birth" type="date" max="${localInput(Date.now()).slice(0, 10)}" value="${birth}"></label>
       <h3>Wann schläft es ungefähr?</h3>${sleepFields(draft.sleep)}
       <p class="soft">Grobe Zeiten reichen. Aus euren Einträgen lernt die App den echten Rhythmus dazu. Windeln sind auf alle 2 Stunden eingestellt, Essen auf 3 Stunden, Baden auf 3 Tage. Alles lässt sich später ändern.</p>
       <button class="btn go">Los geht’s</button></form>`, { lock: true });
@@ -626,6 +665,7 @@ function openWelcome() {
     const b = e.target.closest('[data-napdel],[data-napadd]');
     if (!b) return;
     name = $('#w-name', sheet).value;
+    birth = $('#w-birth', sheet).value;
     applySleepField(draft.sleep, b);
     draw();
     bind();
@@ -636,12 +676,33 @@ function openWelcome() {
       e.preventDefault();
       sheet.onclick = sheet.onchange = null;
       const nameNow = $('#w-name', sheet).value.trim();
+      const born = $('#w-birth', sheet).value;
       closeSheet();
       if (data.settings) return; // inzwischen auf einem anderen Gerät eingerichtet
-      store.saveSettings({ ...draft, name: nameNow, createdAt: Date.now() });
+      store.saveSettings({ ...draft, name: nameNow, birth: ageOf(born, Date.now()) ? born : '', createdAt: Date.now() });
     };
   };
   bind();
+}
+
+// ---------- Beikost, Gesundheit, Album ----------
+
+const ctx = {
+  store, data, settings, edit, sheet, openSheet, closeSheet, showToast, itemHtml: (ev, now) => itemHtml(ev).replace('<time>', `<time>${dayName(ev.t, now, true)} `),
+  byId, openSleep, plan, setView, render: () => render(), celebrateNew: () => views.album.celebrateNew(),
+};
+const views = { feeding: feedingView(ctx), health: healthView(ctx), album: albumView(ctx) };
+for (const [k, v] of Object.entries(views)) {
+  const root = $('#' + k);
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || !canUse()) return;
+    if (!data.settings) return openWelcome();
+    if (b.dataset.edit) openEntry(byId(b.dataset.edit));
+    else v.click(b);
+  });
+  root.addEventListener('change', (e) => v.change?.(e.target));
+  root.addEventListener('toggle', (e) => v.toggle?.(e.target), true); // "toggle" steigt nicht auf
 }
 
 // ---------- Als installierte App ----------
@@ -670,6 +731,8 @@ function setView(v) {
   $('main').scrollTop = 0;
   render();
 }
+$('#gear').innerHTML = ICONS.gear;
+$('#gear').addEventListener('click', () => setView(view === 'settings' ? 'home' : 'settings'));
 $('#nav').addEventListener('click', (e) => {
   const b = e.target.closest('[data-view]');
   if (b) setView(b.dataset.view);
