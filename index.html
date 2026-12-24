@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Babytracker</title>
+<meta name="claude:search" content="Baby-Tracker im Stil einer Lebenssimulation: Bedürfnisleisten für Essen, Windel, Schlafen, Spielen und Baden laufen langsam von Grün nach Rot. Ein Tipp trägt Füttern, Wickeln, Schlaf, Spielen oder Baden ein. Zeigt ein isometrisches Kinderzimmer mit Stimmungskristall, einen Verlauf und Einstellungen, die den Rhythmus mitlernen. Baby log, needs dashboard.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c3567">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Babytracker">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body data-view="home">
+<div id="app">
+  <section class="stage" aria-label="Kinderzimmer">
+    <svg class="hills" viewBox="0 0 400 120" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 60C60 20 120 25 190 55S330 80 400 40V120H0Z" class="far"/>
+      <path d="M0 90C80 50 150 95 230 82S350 60 400 85V120H0Z" class="near"/>
+    </svg>
+    <header>
+      <div>
+        <h1 id="name">Babytracker</h1>
+        <p id="mood"></p>
+      </div>
+      <p id="next" aria-live="polite"></p>
+    </header>
+    <svg id="room"></svg>
+  </section>
+
+  <section class="hud">
+    <p id="notice" role="alert" hidden></p>
+    <main>
+      <div id="home" class="view"><div id="needs"></div><div id="today"></div></div>
+      <div id="log" class="view" hidden></div>
+      <div id="settings" class="view" hidden></div>
+    </main>
+    <nav id="nav" aria-label="Bereiche"></nav>
+  </section>
+  <div id="toast" role="status" hidden></div>
+</div>
+<dialog id="sheet"></dialog>
+<noscript>Diese App braucht JavaScript.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
